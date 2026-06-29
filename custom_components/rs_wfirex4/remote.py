@@ -27,7 +27,12 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.storage import Store
 
 from .const import DEFAULT_NAME, DOMAIN, PORT
-from .helpers import build_default_name_with_mac, build_device_info
+from .helpers import (
+    async_update_entry_host,
+    build_default_name_with_mac,
+    build_device_info,
+    resolve_ip_by_mac,
+)
 
 CODE_STORAGE_VERSION = 1
 FLAG_STORAGE_VERSION = 1
@@ -68,6 +73,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
     name = data.get(CONF_NAME, build_default_name_with_mac(mac))
 
     remote_entity = Wfirex4Remote(
+        hass,
+        entry,
         host,
         mac,
         name,
@@ -81,8 +88,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
 class Wfirex4Remote(RemoteEntity):
     """Representation of a RS-WFIREX4 remote."""
 
-    def __init__(self, host: str, mac: str, name: str, code, flag):
+    def __init__(self, hass: HomeAssistant, entry, host: str, mac: str, name: str, code, flag):
         """Initialize the RS-WFIREX4 Remote."""
+        self.hass = hass
+        self._entry = entry
+        self._mac = mac
         self._name = name or DEFAULT_NAME
         self._host = host
         self._port = PORT
@@ -237,15 +247,38 @@ class Wfirex4Remote(RemoteEntity):
         header = b"\xaa" + payload_len
         send_data = header + payload + crc
 
-        reader, writer = await asyncio.open_connection(self._host, self._port)
-        writer.write(send_data)
-        await writer.drain()
-        data = await reader.read(1024)
-        writer.close()
-        await writer.wait_closed()
+        host_to_connect = self._host
+        tried_resolve = False
 
-        if data:
-            self._attr_extra_state_attributes["last_command_result"] = data.hex()
+        for attempt in range(2):
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host_to_connect, self._port),
+                    timeout=5.0
+                )
+                writer.write(send_data)
+                await writer.drain()
+                data = await asyncio.wait_for(reader.read(1024), timeout=5.0)
+                writer.close()
+                await writer.wait_closed()
+
+                if data:
+                    self._attr_extra_state_attributes["last_command_result"] = data.hex()
+                return
+            except Exception as err:
+                _LOGGER.debug("Connection to %s failed during remote send: %s", host_to_connect, err)
+                if not tried_resolve:
+                    tried_resolve = True
+                    try:
+                        resolved_ip = await resolve_ip_by_mac(self.hass, self._mac)
+                        if resolved_ip and resolved_ip != host_to_connect:
+                            host_to_connect = resolved_ip
+                            self._host = resolved_ip
+                            await self._update_entry_host(resolved_ip)
+                            continue
+                    except Exception as resolve_err:
+                        _LOGGER.debug("Failed to resolve IP for %s: %s", self._mac, resolve_err)
+                raise
 
     async def learn_wfirex(self, **kwargs):
         """Learn a list of commands from a remote."""
@@ -255,35 +288,57 @@ class Wfirex4Remote(RemoteEntity):
         toggle = kwargs[ATTR_ALTERNATIVE]
 
         async def learn_command(command):
-            reader, writer = await asyncio.open_connection(self._host, self._port)
-            writer.write(b"\xaa\x00\x01\x12\x6c")
-            await writer.drain()
+            host_to_connect = self._host
+            tried_resolve = False
 
-            notify_id = f"{DOMAIN}_learn_command"
-            async_create(
-                self.hass,
-                f"Press the '{command}' button.",
-                title="Learn command",
-                notification_id=notify_id,
-            )
+            for attempt in range(2):
+                try:
+                    reader, writer = await asyncio.wait_for(
+                        asyncio.open_connection(host_to_connect, self._port),
+                        timeout=5.0
+                    )
+                    writer.write(b"\xaa\x00\x01\x12\x6c")
+                    await writer.drain()
 
-            data = b""
-            while True:
-                msg = await reader.read(1024)
-                if len(msg) <= 0:
-                    break
-                data += msg
-            writer.close()
-            await writer.wait_closed()
+                    notify_id = f"{DOMAIN}_learn_command"
+                    async_create(
+                        self.hass,
+                        f"Press the '{command}' button.",
+                        title="Learn command",
+                        notification_id=notify_id,
+                    )
 
-            async_dismiss(self.hass, notification_id=notify_id)
+                    data = b""
+                    while True:
+                        msg = await asyncio.wait_for(reader.read(1024), timeout=10.0)
+                        if len(msg) <= 0:
+                            break
+                        data += msg
+                    writer.close()
+                    await writer.wait_closed()
 
-            if data and data[0:1] == b"\xaa":
-                code = data.hex()[16:]
-                self._attr_extra_state_attributes["last_learn"] = code
-                return code
-            else:
-                raise Exception("Did not get the correct response.")
+                    async_dismiss(self.hass, notification_id=notify_id)
+
+                    if data and data[0:1] == b"\xaa":
+                        code = data.hex()[16:]
+                        self._attr_extra_state_attributes["last_learn"] = code
+                        return code
+                    else:
+                        raise Exception("Did not get the correct response.")
+                except Exception as err:
+                    _LOGGER.debug("Connection to %s failed during remote learn: %s", host_to_connect, err)
+                    if not tried_resolve:
+                        tried_resolve = True
+                        try:
+                            resolved_ip = await resolve_ip_by_mac(self.hass, self._mac)
+                            if resolved_ip and resolved_ip != host_to_connect:
+                                host_to_connect = resolved_ip
+                                self._host = resolved_ip
+                                await self._update_entry_host(resolved_ip)
+                                continue
+                        except Exception as resolve_err:
+                            _LOGGER.debug("Failed to resolve IP for %s: %s", self._mac, resolve_err)
+                    raise
 
         if not self._attr_is_on:
             _LOGGER.warning(
@@ -574,3 +629,7 @@ class Wfirex4Remote(RemoteEntity):
         for i in range(payload_length):
             crc = CRC8Table[(crc ^ payload_buf[i]) % 256]
         return crc
+
+    async def _update_entry_host(self, new_host: str):
+        """Update the stored host (IP address) in the ConfigEntry."""
+        await async_update_entry_host(self.hass, self._entry, new_host)

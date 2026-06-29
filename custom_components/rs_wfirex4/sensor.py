@@ -25,7 +25,12 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .const import DOMAIN, PORT
-from .helpers import build_default_name_with_mac, build_device_info, resolve_ip_by_mac
+from .helpers import (
+    async_update_entry_host,
+    build_default_name_with_mac,
+    build_device_info,
+    resolve_ip_by_mac,
+)
 
 _LOGGER = logging.getLogger(__name__)
 CONF_ATTRIBUTION = ""
@@ -110,13 +115,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities(entities, update_before_add=True)
 
 
-async def async_update_entry_host(hass, entry, new_host: str):
-    """Update the stored host (IP address) in the ConfigEntry."""
-    if entry.data.get("host") != new_host:
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, "host": new_host}
-        )
-        _LOGGER.info("Updated host for %s to %s", entry.entry_id, new_host)
 
 
 # ----------------------------------------------------------------------
@@ -319,7 +317,4 @@ class Wfirex4Fetcher:
 
     async def _update_entry_host(self, new_host: str):
         """Update the stored host (IP address) in the ConfigEntry."""
-        if self._entry.data.get("host") != new_host:
-            self.hass.config_entries.async_update_entry(
-                self._entry, data={**self._entry.data, "host": new_host}
-            )
+        await async_update_entry_host(self.hass, self._entry, new_host)

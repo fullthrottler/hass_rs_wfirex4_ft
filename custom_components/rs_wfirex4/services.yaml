@@ -1,0 +1,18 @@
+import_remote_xml:
+  name: Import Remote XML
+  description: Import remote control configurations and codes from a Ratoc smart remote XML export file.
+  fields:
+    config_entry_id:
+      name: WFIREX Device
+      description: Select the WFIREX device to associate the imported codes with.
+      required: true
+      selector:
+        config_entry:
+          integration: rs_wfirex4
+    xml_path:
+      name: XML File Path
+      description: The path to the Ratoc XML export file (can be absolute or relative to the Home Assistant config directory).
+      example: "res/家電リモコン リビングエクスポート"
+      required: true
+      selector:
+        text:

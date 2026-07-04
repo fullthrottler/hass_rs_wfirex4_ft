@@ -82,6 +82,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
         Store(hass, FLAG_STORAGE_VERSION, f"rs_wfirex4_{mac.replace(':', '')}_flags"),
     )
     async_add_entities([remote_entity], update_before_add=False)
+
+    # Register active remote entity to hass.data for service updates
+    hass.data[DOMAIN].setdefault("remotes", []).append(remote_entity)
+
     hass.async_create_task(remote_entity.async_load_storage_files())
 
 
@@ -111,6 +115,17 @@ class Wfirex4Remote(RemoteEntity):
         self._attr_extra_state_attributes = {}
 
         self._attr_device_info = build_device_info(mac, name)
+
+    @callback
+    def update_codes(self, codes: dict):
+        """Update codes in memory when imported via service."""
+        self._codes = codes
+
+    async def async_will_remove_from_hass(self):
+        """Run when entity will be removed from hass."""
+        if "remotes" in self.hass.data[DOMAIN]:
+            if self in self.hass.data[DOMAIN]["remotes"]:
+                self.hass.data[DOMAIN]["remotes"].remove(self)
 
     def turn_on(self, **kwargs):
         """Turn the remote on."""
